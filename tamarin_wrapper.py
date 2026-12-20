@@ -135,6 +135,15 @@ def tables(data, m):
                 )
 
 
+def results_path(model, prefix):
+    '''
+    Path of the csv file for a model run. The prefix allows separate runs of
+    the same model (e.g. with different preprocessor flags) to keep their own
+    results file instead of overwriting each other.
+    '''
+    return 'results/%s_results_%s.csv' % (prefix, model.split('/')[0])
+
+
 def get_lemma(model, executable, preprocess_flags):
     command = "%s %s" % (executable, model)
     preprocess_flags_string = ''
@@ -184,6 +193,7 @@ def decode_file(file):
                   ("log", False),
                   ("tamcommand", ""),
                   ("graphic", False),
+                  ("prefix", "recent"),
                   ("preprocess_flags", []),
                   ("lemmas", None),
                   ("flags", None)]
@@ -223,6 +233,7 @@ def parse_arguments(parsed_args):
     model_dict[parsed_args.filename]["log"] = parsed_args.log
     model_dict[parsed_args.filename]["tamcommand"] = parsed_args.tam
     model_dict[parsed_args.filename]["graphic"] = parsed_args.graphic
+    model_dict[parsed_args.filename]["prefix"] = parsed_args.prefix
     if parsed_args.preprocess:
         model_dict[parsed_args.filename]["preprocess_flags"] = [
             item for item in parsed_args.preprocess.split(',')]
@@ -407,7 +418,7 @@ def main(parsed_args):
         tablelist += cleaned_results
         if query_dict[model]["graphic"]:
             tables(tablelist, model)
-        with open('results/recent_results_%s.csv' % model.split('/')[0], 'w') as r:
+        with open(results_path(model, query_dict[model]["prefix"]), 'w') as r:
             writer = csv.writer(r)
             writer.writerows(cleaned_results)
         intermediate_table = []
@@ -436,7 +447,7 @@ def main(parsed_args):
         print(exec_time)
     else:
         for model in query_dict.keys():
-            with open('results/recent_results_%s.csv' % model.split('/')[0], 'r') as r:
+            with open(results_path(model, query_dict[model]["prefix"]), 'r') as r:
                 for l in r.readlines():
                     l = l.replace(" ", "").strip()
                     tmplist = l.split(',')
@@ -470,6 +481,8 @@ def pre_process():
                         help='file containing preprocessor flags. Check documentation for format')  # WORKING
     parser.add_argument('-g', '--graphic', action="store_true",
                         help='create a output table file')  # WORKING but TODO make prettier Pictures
+    parser.add_argument('--prefix', type=str, default='recent',
+                        help='prefix of the results file: results/<prefix>_results_<model>.csv (default: recent)')  # WORKING
     parser.add_argument('--tam', type=str, default='',
                         help='string of additional tamarin flags. E.g.: --tam="--auto-sources"')  # WORKING
     group = parser.add_mutually_exclusive_group(required=True)

@@ -92,10 +92,8 @@ rule CreateRootCert[color= F9C74F]:
       Out(pk(~ltk)) ] 
 
 
-// Create a Device with a unique ID, supported versions
-// ,supported capabilities and supported algorithms.
-
-
+// Create a Device with a unique ID, supported versions,
+// supported capabilities and supported algorithms.
 rule createDevice:
     let
        V = <v1, v2>
@@ -115,13 +113,10 @@ rule createDevice:
       !Measurement(~oid, ~measure),
       Out(~oid) ]
 
-
 rule sharePSK:
     [ !Device(~oid1,V1,'PSK' + C1,A1), !Device(~oid2,V2,'PSK' + C2,A2), Fr(~key) ]
   --[ OneSharePSK(~oid1,~oid2), OneSharePSK(~oid2,~oid1), ]->
     [ !PSK(~oid1,~oid2,~key) ]
-
-
 
 rule sharePK:
     [ Fr(~ltk1), Fr(~ltk2), !Device(~oid1,V1,C1,A1), !Device(~oid2,V2,C2,A2) ]
@@ -505,8 +500,6 @@ rule I_Certificate_ProcessAndVerify[color=4D908E]:
     [ StateInit(~tid, ~oid, ~oidR, vx, ax, <V,C,A>, VCATranscript, messageTranscript + optionsTranscript, pk(~ltk), digest, 'IDLE')
      ]
 
-
-
 /*****************************************
 *
 * CHALLENGE
@@ -548,7 +541,7 @@ rule R_Challenge_Response[color=43AA8B]:
                             + <'Certificate','NULL'>
                             + <'Get_Challenge','NULL'>
                             + <'Challenge','NULL'>
-                            + <'Get_Measurement', 'NULL'> 
+                            + <'Get_Measurement', 'NULL'>
     in
     [StateResp(~tid, ~oidI, ~oid, vx, ax, <V,C,A>, VCATranscript,<'Get_Challenge',getchal> + <'Challenge', chal> + optionsTranscript, somepkI, digestI,'IDLE'),
      !Cert(~oid, pk(~ltkR), cert),
@@ -738,7 +731,7 @@ rule I_MeasurementSharedPK_ProcessAndVerify[color=43AA8B]:
     ]
   --[  NotLoopOptions(),
        Version(~tid, vx),
-       OptionTranscript(<'Get_Measurement', measTrancript>+optionsTranscript),
+       OptionTranscriptI(<'Get_Measurement', measTrancript>+optionsTranscript),
        //MeasurePk(~tid, ~oid, ~oidR, pkR),
        ReceiveMeasurement(~tid, ~oid, ~oidR, pkR, signature),
        ReceiveMeasurementShared(~tid, ~oid, ~oidR, pkR, signature),
@@ -1126,7 +1119,7 @@ rule I_DeliverEncap_SendCertificate[color=43AA8B]:
 rule R_EncapsResponseAck_RecvCertificate[color=43AA8B]:
     let
       certI = sign(<~oidI, pk(~ltkI)>,~rootKey)
-      message_in= <'Deliver_Encap_Digest', version, certI>
+      message_in= <'Deliver_Encap_Certificate', version, certI>
       message_out= <'Encap_Ack', version>
     in
     [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, somepkI, digest_init, version, VCATrancript, messageTranscript, 
@@ -1297,8 +1290,8 @@ rule R_Finish_Response[color=43AA8B]:
         master_secret=hmac(hkdf('cert', handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('cert', master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('cert', master_secret, TH2, 'init_app_data')
-        encrypt_key=hkdf('cert', resp_master_secret, version, 'key')
-        decrypt_key=hkdf('cert', init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata', resp_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata', init_master_secret, version, 'key')
     in
     [  KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, somepkI, somedigestI, version, VCATrancript, <'Finish','NULL'>+ <'Finish_Rsp', 'NULL'>+messageTranscript, init_handshake_secret, handshake_secret, resp_finished_key, init_finished_key, bindSid, 'AFTER_KE') 
      , !Cert(~oidR, pk(~ltkR), certR)
@@ -1335,8 +1328,8 @@ rule I_Finish_ProcessAndVerify[color=43AA8B]:
       master_secret=hmac(hkdf('cert', handshake_secret, version, 'derived'), '0_filled')
       resp_master_secret=hkdf('cert', master_secret, TH2, 'resp_app_data')
       init_master_secret=hkdf('cert', master_secret, TH2, 'init_app_data')
-      decrypt_key=hkdf('cert', resp_master_secret, version, 'key')
-      encrypt_key=hkdf('cert', init_master_secret, version, 'key')
+      decrypt_key=hkdf('appdata', resp_master_secret, version, 'key')
+      encrypt_key=hkdf('appdata', init_master_secret, version, 'key')
     in
     [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATranscript, <'Finish_Rsp', 'NULL'>+ messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST') 
     , !Cert(~oidI, pk(~ltkI), certI)
@@ -1468,8 +1461,8 @@ rule R_FinishMutualAuth_Response[color=43AA8B]:
         master_secret=hmac(hkdf('cert', handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('cert', master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('cert', master_secret, TH2, 'init_app_data')
-        encrypt_key=hkdf('cert', resp_master_secret, version, 'key')
-        decrypt_key=hkdf('cert', init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata', resp_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata', init_master_secret, version, 'key')
 
         // Commit Transcript for Initiator does not have the resp mesage
         commit_transcript=messageTranscript + <'Finish', message_inp> + <'Finish_Rsp', 'NULL'>
@@ -1522,8 +1515,8 @@ rule I_FinishMutualAuth_ProcessAndVerify[color=43AA8B]:
       master_secret=hmac(hkdf('cert', handshake_secret, version, 'derived'), '0_filled')
       resp_master_secret=hkdf('cert', master_secret, TH2, 'resp_app_data')
       init_master_secret=hkdf('cert', master_secret, TH2, 'init_app_data')
-      decrypt_key=hkdf('cert', resp_master_secret, version, 'key')
-      encrypt_key=hkdf('cert', init_master_secret, version, 'key')
+      decrypt_key=hkdf('appdata', resp_master_secret, version, 'key')
+      encrypt_key=hkdf('appdata', init_master_secret, version, 'key')
     
     in
     [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digestR, version, VCATranscript,<'Finish_Rsp', 'NULL'>+messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH')  
@@ -1636,8 +1629,8 @@ rule R_PSK_Response_WithoutNonce[color=43AA8B]:
         master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('pre_psk',master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('pre_psk',master_secret, TH2, 'init_app_data')
-        decrypt_key=hkdf('pre_psk',resp_master_secret, version, 'key')
-        encrypt_key=hkdf('pre_psk',init_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata',init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
 
         cipher_out=senc(message_out, resp_master_secret)
         new_messageTranscript=  <'Get_PSK_Exchange', message_inp> 
@@ -1685,8 +1678,8 @@ rule I_PSK_ProcessAndVerify[color=43AA8B]:
       master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
       resp_master_secret=hkdf('pre_psk',master_secret, TH2, 'resp_app_data')
       init_master_secret=hkdf('pre_psk',master_secret, TH2, 'init_app_data')
-      decrypt_key=hkdf('pre_psk',resp_master_secret, version, 'key')
-      encrypt_key=hkdf('pre_psk',init_master_secret, version, 'key')
+      decrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
+      encrypt_key=hkdf('appdata',init_master_secret, version, 'key')
 
     in
     [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATrancriptI,  <'PSK_Exchange_Resp',rsp>+ <'PSK_Finish','NULL'>+ messageTranscript, 'NULL', ~initSessionId,'NULL', 'NULL', 'NULL', 'NULL', 'NULL', 'WAIT_KEY_RESP')
@@ -1853,16 +1846,16 @@ rule R_FinishPSK_Response[color=43AA8B]:
         // transcript to verify the HMAC 
         K1_Transcript_HMAC=<VCATrancript, init_messageTranscript>
 
-        message_out=<'Finish_Resp', version>
+        message_out=<'PSK_Finish_Rsp', version>
         // create session with new secrets
         TH2= messageTranscript + <'PSK_Finish', message_inp> + <'PSK_Finish_Rsp', message_out>
         master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('pre_psk',master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('pre_psk',master_secret, TH2, 'init_app_data')
-        encrypt_key=hkdf('pre_psk',resp_master_secret, version, 'key')
-        decrypt_key=hkdf('pre_psk',init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata',init_master_secret, version, 'key')
 
-        cipher_out=senc(<'Finish_Resp', version>, resp_master_secret)
+        cipher_out=senc(<'PSK_Finish_Rsp', version>, resp_master_secret)
         // Commit Transcript for Initiator does not have the resp mesage
         commit_transcript=messageTranscript + <'PSK_Finish', message_inp> + <'PSK_Finish_Rsp', 'NULL'>
     in
@@ -1904,8 +1897,8 @@ rule I_FinishMutualAuth_ProcessAndVerifyPSK[color=43AA8B]:
       master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
       resp_master_secret=hkdf('pre_psk',master_secret, TH2, 'resp_app_data')
       init_master_secret=hkdf('pre_psk',master_secret, TH2, 'init_app_data')
-      decrypt_key=hkdf('pre_psk',resp_master_secret, version, 'key')
-      encrypt_key=hkdf('pre_psk',init_master_secret, version, 'key')
+      decrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
+      encrypt_key=hkdf('appdata',init_master_secret, version, 'key')
 
       cipher_in=senc(<'PSK_Finish_Rsp', version>, resp_master_secret)
     in
@@ -1988,7 +1981,7 @@ rule I_KE_RequestPK[color=43AA8B]:
   4.2 The transcript fo the signature does not include the signature/HMAC fild.
       The transcript for the HMAC includes the signature field, but not the HMAC (since its the one being calculated).
   5. Responder calculated the handshake_secret, Direction-specific handshake secrets and the finished keys.
-  6. The reply is sent to the Initiator and the state is changed to 'REPLIED_KE'
+  6. The reply is sent to the Initiator and the state is changed to 'AFTER_KE'
 
 */
 rule R_KE_ResponsePK[color=ffc100]:
@@ -2057,6 +2050,7 @@ rule R_KE_ResponsePK[color=ffc100]:
 */
 rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
     let
+      somepkR= pk(~ltkR)
       message_in =<'Key_Exchange_Resp', version, respSessionId, 'No_Mutual_auth', respNonce, respPublicKey, sign(h(K1_Transcript_Sign),~ltkR), hmac(h(K1_Transcript_HMAC), in_finished_key)>
       signature = sign(h(K1_Transcript_Sign),~ltkR)
       dh_out=respPublicKey^~privKey
@@ -2082,7 +2076,8 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
       //new key exchange message transcript
       new_messageTranscript= messageTranscript+ <'Key_Exchange_Resp', message_in>
     in
-    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATrancriptI,  <'Key_Exchange_Resp',rsp>+ messageTranscript, ~privKey, ~initSessionId,'NULL','NULL', 'NULL', 'NULL', 'NULL', 'WAIT_KEY_RESP')
+    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATrancriptI,  <'Key_Exchange_Resp',rsp>+ messageTranscript, ~privKey, ~initSessionId,'NULL','NULL', 'NULL', 'NULL', 'NULL', 'WAIT_KEY_RESP')
+    , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_in)
     ]
   --[  Version(~tid, version),
@@ -2097,9 +2092,10 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
        Eq(in_finished_key, resp_finished_key),
        Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
        ReqAcceptKeyExchangeCertPK(~sid, ~tid, ~oidI, ~oidR, handshake_secret),
-       IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digest)
+       IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digest),
+       Eq(oldsomepkR, 'NULL') // either PUB_KEY_ID_CAP or CERT_CAP
        ]->
-    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATrancriptI,  new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE') 
+    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATrancriptI,  new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE') 
        ]
 
 
@@ -2123,8 +2119,6 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
 rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
     let
       somepkR = pk(~ltkR)
-      // receive ack from encap cert
-      message_in= <'Encap_Ack', version>
       //transcript for HMAC
       finish_header_fields=<'Finish', version, 'NULL'>
       //messageTranscript_HMAC = messageTranscript + <'Finish', message_header_fields>
@@ -2142,9 +2136,9 @@ rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
       new_messageTranscript=messageTranscript + <'Finish', message_out>+ <'Finish_Rsp', 'NULL'>
     
     in
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATranscript,<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+ messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE')  
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATranscript,<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+ messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE')  
     , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
-    , In(message_in)]
+    ]
   --[ Version(~tid, version),
       CurrentThreadI(~tid, ~oidI, ~oidR),
       SessionId(~tid, ~sid, bindSid),
@@ -2152,9 +2146,10 @@ rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
       StartFinishKEMutualAuthPK(~sid, ~tid, ~oidI, ~oidR),
       KETranscriptI(<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+messageTranscript),
       RunningMutAuthPK(~sid, ~tid, pk(~ltkI), somepkR, handshake_secret, new_messageTranscript,'Init'),
-      IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digest)
+      IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digest),
+      Eq(oldsomepkR, 'NULL') // either PUB_KEY_ID_CAP or CERT_CAP
        ]->
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATranscript,new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH')  
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATranscript,new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH')  
     , Out(message_out)
      ]
 
@@ -2214,13 +2209,13 @@ rule R_FinishMutualAuth_ResponsePK[color=ffc100]:
         master_secret=hmac(hkdf('pre_pk',handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('pre_pk',master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('pre_pk',master_secret, TH2, 'init_app_data')
-        encrypt_key=hkdf('pre_pk',resp_master_secret, version, 'key')
-        decrypt_key=hkdf('pre_pk',init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata',init_master_secret, version, 'key')
 
         // Commit Transcript for Initiator does not have the resp mesage
         commit_transcript=messageTranscript + <'Finish', message_inp> + <'Finish_Rsp', 'NULL'>
     in
-    [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, somepkI, digest_init, version, VCATrancript,<'Finish_Rsp', 'NULL'>+ <'Finish','NULL'>+messageTranscript, 'NULL', handshake_secret, resp_finished_key, init_finished_key, bindSid, 'READY_MUTAUTH') 
+    [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, oldsomepkI, digest_init, version, VCATrancript,<'Finish_Rsp', 'NULL'>+ <'Finish','NULL'>+messageTranscript, 'NULL', handshake_secret, resp_finished_key, init_finished_key, bindSid, 'AFTER_KE') 
     , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_inp)
     , Fr(~kuid) ]
@@ -2236,11 +2231,11 @@ rule R_FinishMutualAuth_ResponsePK[color=ffc100]:
       KeyUpdatePK(~tidR, ~sid, ~kuid),
       KeysPK(~tidR, ~sid, ~kuid, bindSid, resp_master_secret, init_master_secret, 'Resp'),
       FirstMasterSecretPK(~tidR, ~sid, bindSid, ~oidI, ~oidR, resp_master_secret),
+      Eq(oldsomepkI, 'NULL'), // either PUB_KEY_ID_CAP or CERT_CAP
       Eq(verify(init_signature,h(K2_Transcript_sign),somepkI),true),
       Eq(init_finished_key, in_finished_key),
       Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
       Eq(K1_Transcript_sign,K2_Transcript_sign)
-      //RStoredCert( ~tidR, ~oidI, ~oidR, somepkI, digest_init)
   ]->
     [ 
      !AppDataKey(~kuid, ~tidR, ~sid, ~oidI, ~oidR, bindSid, version, resp_master_secret, init_master_secret, encrypt_key, decrypt_key, 'Resp')
@@ -2265,12 +2260,12 @@ rule I_FinishMutualAuth_ProcessAndVerifyPK[color=43AA8B]:
       master_secret=hmac(hkdf('pre_pk',handshake_secret, version, 'derived'), '0_filled')
       resp_master_secret=hkdf('pre_pk',master_secret, TH2, 'resp_app_data')
       init_master_secret=hkdf('pre_pk',master_secret, TH2, 'init_app_data')
-      decrypt_key=hkdf('pre_pk',resp_master_secret, version, 'key')
-      encrypt_key=hkdf('pre_pk',init_master_secret, version, 'key')
+      decrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
+      encrypt_key=hkdf('appdata',init_master_secret, version, 'key')
     
     in
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digestR, version, VCATranscript,<'Finish_Rsp', 'NULL'>+messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH')  
-    , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR)) 
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digestR, version, VCATranscript,<'Finish_Rsp', 'NULL'>+messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH')  
+    , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_in)
     , Fr(~kuid)
     ]
@@ -2278,14 +2273,15 @@ rule I_FinishMutualAuth_ProcessAndVerifyPK[color=43AA8B]:
        CurrentThreadI(~tid, ~oidI, ~oidR),
        SessionId(~tid, ~sid, bindSid),
        InitFinishMutualAuthPK(~sid, ~tid, ~oidI, ~oidR),
-       SesssionMajorSecretInitPK(~sid, ~tid, ~oidI, ~oidR, somepkR, master_secret),
+       SesssionMajorSecretInitPK(~sid, ~tid, ~oidI, ~oidR, somepkR, handshake_secret),
        CommitMutAuthPK(~sid, ~tid, pk(~ltkI), somepkR, handshake_secret, TH2, 'Init'),
        KeyUpdatePK(~tid, ~sid, ~kuid),
        KeysPK(~tid, ~sid, ~kuid, bindSid, init_master_secret, resp_master_secret, 'Init'),
        FirstMasterSecretPK(~tid, ~sid, bindSid, ~oidI, ~oidR, init_master_secret),
        Eq(in_finished_key, resp_finished_key),
        Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
-       IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digestR)
+       IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digestR),
+       Eq(oldsomepkR, 'NULL') // either PUB_KEY_ID_CAP or CERT_CAP
        ]->
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, init_master_secret, resp_master_secret, encrypt_key, decrypt_key, 'Init')
      ]
@@ -2362,8 +2358,8 @@ Initiator received ACK of Key_update Request.
 
 rule I_KeyUpdateVerify_RequestInitKey[color=e9cbff]:
     let
-      new_own_master=hkdf('cert', own_master_secret, version, 'binstr')
-      new_enc_key= hkdf('cert', new_own_master, version, 'key')
+      new_own_master=hkdf('appdata', own_master_secret, version, 'binstr')
+      new_enc_key= hkdf('appdata', new_own_master, version, 'key')
       outcipher=senc(<'Key_Update', version, 'VerifyNewKey'>, new_enc_key)
     in
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, own_master_secret, partner_master_secret, enc_key, dec_key, 'Init') //this will be depricated now
@@ -2385,8 +2381,8 @@ rule I_KeyUpdateVerify_RequestInitKey[color=e9cbff]:
 //Responder received Key_Update verify new key request.
 rule R_KeyUpdateVerify_ResponseInitKey[color=e9cbff]:
     let
-      new_partner_master=hkdf('cert', partner_master_secret, version, 'binstr')
-      new_dec_key=hkdf('cert', new_partner_master, version, 'key')
+      new_partner_master=hkdf('appdata', partner_master_secret, version, 'binstr')
+      new_dec_key=hkdf('appdata', new_partner_master, version, 'key')
       incipher= senc(<'Key_Update', version, 'VerifyNewKey'>, new_dec_key)
     in
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, own_master_secret, partner_master_secret, enc_key, dec_key, 'Resp')
@@ -2412,10 +2408,10 @@ rule R_KeyUpdateVerify_ResponseInitKey[color=e9cbff]:
 **********************/
 rule I_KeyUpdateVerify_RequestAllKey[color=e9cbff]:
     let
-      new_own_master=hkdf('cert', own_master_secret, version, 'binstr')
-      new_partner_master=hkdf('cert', partner_master_secret, version, 'binstr')
-      new_enc_key= hkdf('cert', new_own_master, version, 'key')
-      new_dec_key= hkdf('cert', new_partner_master, version, 'key')
+      new_own_master=hkdf('appdata', own_master_secret, version, 'binstr')
+      new_partner_master=hkdf('appdata', partner_master_secret, version, 'binstr')
+      new_enc_key= hkdf('appdata', new_own_master, version, 'key')
+      new_dec_key= hkdf('appdata', new_partner_master, version, 'key')
       outcipher=senc(<'Key_Update', version, 'VerifyAllKey'>, new_enc_key)
     in
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, own_master_secret, partner_master_secret, enc_key, dec_key, 'Init') //this will be depricated now
@@ -2437,10 +2433,10 @@ rule I_KeyUpdateVerify_RequestAllKey[color=e9cbff]:
 //Responder received Key_Update verify new key request.
 rule R_KeyUpdateVerify_ResponseAllKey[color=e9cbff]:
     let
-      new_own_master=hkdf('cert', own_master_secret, version, 'binstr')
-      new_partner_master=hkdf('cert', partner_master_secret, version, 'binstr')
-      new_enc_key= hkdf('cert', new_own_master, version, 'key')
-      new_dec_key= hkdf('cert', new_partner_master, version, 'key')
+      new_own_master=hkdf('appdata', own_master_secret, version, 'binstr')
+      new_partner_master=hkdf('appdata', partner_master_secret, version, 'binstr')
+      new_enc_key= hkdf('appdata', new_own_master, version, 'key')
+      new_dec_key= hkdf('appdata', new_partner_master, version, 'key')
       incipher= senc(<'Key_Update', version, 'VerifyAllKey'>, new_dec_key)
     in
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, own_master_secret, partner_master_secret, enc_key, dec_key, 'Resp')
@@ -2468,8 +2464,8 @@ rule R_KeyUpdateVerify_ResponseAllKey[color=e9cbff]:
 //Responder send a message with its new session key 
 rule R_KeyUpdateEncap_ResponseRespKey[color=e9cbff]:
     let
-      new_own_master=hkdf('cert', own_master_secret, version, 'binstr')
-      new_enc_key= hkdf('cert', new_own_master, version, 'key')
+      new_own_master=hkdf('appdata', own_master_secret, version, 'binstr')
+      new_enc_key= hkdf('appdata', new_own_master, version, 'key')
       outcipher= senc(<'Encap_Key_Update', version, 'VerifyNewKey'>, new_enc_key)
     
     in
@@ -2492,8 +2488,8 @@ rule R_KeyUpdateEncap_ResponseRespKey[color=e9cbff]:
 
 rule I_KeyUpdateEncapAck_RequestRespKey[color=e9cbff]:
     let
-      new_partner_master=hkdf('cert', partner_master_secret, version, 'binstr')
-      new_dec_key= hkdf('cert', new_partner_master, version, 'key')
+      new_partner_master=hkdf('appdata', partner_master_secret, version, 'binstr')
+      new_dec_key= hkdf('appdata', new_partner_master, version, 'key')
       incipher= senc(<'Encap_Key_Update', version, 'VerifyNewKey'>, new_enc_key)
      
     in

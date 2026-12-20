@@ -71,6 +71,28 @@ prio:
 prio: 
   regex "StateResp\( ~tid.*\#i"
 
+// Tactic for mutual_authentication: first tie the run to honest signers (signatures, session
+// state, certificates), then the HMAC goals (closed by finished_key_secret_cert); the
+// option-loop state and the induction-hypothesis goal are solved last.
+tactic: mutauth
+presort: s
+prio:
+  regex "KU\( ~ltk"
+prio:
+  regex "KU\( sign\(h\(<version, 'Key_Exchange_Resp_Signing'"
+prio:
+  regex "KU\( sign\(h\(<VCATran"
+prio:
+  regex "KeyExchangeInit\(" | regex "KeyExchangeResp\("
+prio:
+  regex "!Cert\("
+prio:
+  regex "KU\( hmac\(h\(<VCATran"
+prio:
+  regex "KU\( hkdf\("
+deprio:
+  regex "RunningMutAuth\(" | regex "= 'NULL'\)" | regex "StateInit\(" | regex "StateResp\("
+
 
 /*
 
@@ -740,7 +762,7 @@ rule I_MeasurementSharedPK_ProcessAndVerify[color=43AA8B]:
     ]
   --[  NotLoopOptions(),
        Version(~tid, vx),
-       OptionTranscript(<'Get_Measurement', measTrancript>+optionsTranscript),
+       OptionTranscriptI(<'Get_Measurement', measTrancript>+optionsTranscript),
        //MeasurePk(~tid, ~oid, ~oidR, pkR),
        ReceiveMeasurement(~tid, ~oid, ~oidR, pkR, signature),
        ReceiveMeasurementShared(~tid, ~oid, ~oidR, pkR, signature),
@@ -1128,7 +1150,7 @@ rule I_DeliverEncap_SendCertificate[color=43AA8B]:
 rule R_EncapsResponseAck_RecvCertificate[color=43AA8B]:
     let
       certI = sign(<~oidI, pk(~ltkI)>,~rootKey)
-      message_in= <'Deliver_Encap_Digest', version, certI>
+      message_in= <'Deliver_Encap_Certificate', version, certI>
       message_out= <'Encap_Ack', version>
     in
     [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, somepkI, digest_init, version, VCATrancript, messageTranscript, 
@@ -1644,8 +1666,8 @@ rule R_PSK_Response_WithoutNonce[color=43AA8B]:
         master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
         resp_master_secret=hkdf('pre_psk',master_secret, TH2, 'resp_app_data')
         init_master_secret=hkdf('pre_psk',master_secret, TH2, 'init_app_data')
-        decrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
-        encrypt_key=hkdf('appdata',init_master_secret, version, 'key')
+        decrypt_key=hkdf('appdata',init_master_secret, version, 'key')
+        encrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
 
         cipher_out=senc(message_out, resp_master_secret)
         new_messageTranscript=  <'Get_PSK_Exchange', message_inp> 
@@ -1865,7 +1887,7 @@ rule R_FinishPSK_Response[color=43AA8B]:
         // transcript to verify the HMAC 
         K1_Transcript_HMAC=<VCATrancript, init_messageTranscript>
 
-        message_out=<'Finish_Resp', version>
+        message_out=<'PSK_Finish_Rsp', version>
         // create session with new secrets
         TH2= messageTranscript + <'PSK_Finish', message_inp> + <'PSK_Finish_Rsp', message_out>
         master_secret=hmac(hkdf('pre_psk',handshake_secret, version, 'derived'), '0_filled')
@@ -1874,7 +1896,7 @@ rule R_FinishPSK_Response[color=43AA8B]:
         encrypt_key=hkdf('appdata',resp_master_secret, version, 'key')
         decrypt_key=hkdf('appdata',init_master_secret, version, 'key')
 
-        cipher_out=senc(<'Finish_Resp', version>, resp_master_secret)
+        cipher_out=senc(<'PSK_Finish_Rsp', version>, resp_master_secret)
         // Commit Transcript for Initiator does not have the resp mesage
         commit_transcript=messageTranscript + <'PSK_Finish', message_inp> + <'PSK_Finish_Rsp', 'NULL'>
     in
@@ -2003,7 +2025,7 @@ rule I_KE_RequestPK[color=43AA8B]:
   4.2 The transcript fo the signature does not include the signature/HMAC fild.
       The transcript for the HMAC includes the signature field, but not the HMAC (since its the one being calculated).
   5. Responder calculated the handshake_secret, Direction-specific handshake secrets and the finished keys.
-  6. The reply is sent to the Initiator and the state is changed to 'REPLIED_KE'
+  6. The reply is sent to the Initiator and the state is changed to 'AFTER_KE'
 
 */
 rule R_KE_ResponsePK[color=ffc100]:
@@ -2072,6 +2094,7 @@ rule R_KE_ResponsePK[color=ffc100]:
 */
 rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
     let
+      somepkR= pk(~ltkR)
       message_in =<'Key_Exchange_Resp', version, respSessionId, 'No_Mutual_auth', respNonce, respPublicKey, sign(h(K1_Transcript_Sign),~ltkR), hmac(h(K1_Transcript_HMAC), in_finished_key)>
       signature = sign(h(K1_Transcript_Sign),~ltkR)
       dh_out=respPublicKey^~privKey
@@ -2097,7 +2120,8 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
       //new key exchange message transcript
       new_messageTranscript= messageTranscript+ <'Key_Exchange_Resp', message_in>
     in
-    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATrancriptI,  <'Key_Exchange_Resp',rsp>+ messageTranscript, ~privKey, ~initSessionId,'NULL','NULL', 'NULL', 'NULL', 'NULL', 'WAIT_KEY_RESP',use_psk)
+    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATrancriptI,  <'Key_Exchange_Resp',rsp>+ messageTranscript, ~privKey, ~initSessionId,'NULL','NULL', 'NULL', 'NULL', 'NULL', 'WAIT_KEY_RESP',use_psk)
+    , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_in)
     ]
   --[  Version(~tid, version),
@@ -2112,10 +2136,11 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
        Eq(in_finished_key, resp_finished_key),
        Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
        ReqAcceptKeyExchangeCertPK(~sid, ~tid, ~oidI, ~oidR, handshake_secret),
-       IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digest),
+       IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digest),
+       Eq(oldsomepkR, 'NULL'), // either PUB_KEY_ID_CAP or CERT_CAP
        PKMode()
        ]->
-    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATrancriptI,  new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE',use_psk) 
+    [  KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATrancriptI,  new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE',use_psk) 
        ]
 
 
@@ -2139,8 +2164,6 @@ rule I_KE_ProcessAndVerifyPK[color=43AA8B]:
 rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
     let
       somepkR = pk(~ltkR)
-      // receive ack from encap cert
-      message_in= <'Encap_Ack', version>
       //transcript for HMAC
       finish_header_fields=<'Finish', version, 'NULL'>
       //messageTranscript_HMAC = messageTranscript + <'Finish', message_header_fields>
@@ -2158,9 +2181,9 @@ rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
       new_messageTranscript=messageTranscript + <'Finish', message_out>+ <'Finish_Rsp', 'NULL'>
     
     in
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATranscript,<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+ messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE',use_psk)  
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATranscript,<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+ messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'AFTER_KE',use_psk)  
     , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
-    , In(message_in)]
+    ]
   --[ Version(~tid, version),
       CurrentThreadI(~tid, ~oidI, ~oidR),
       SessionId(~tid, ~sid, bindSid),
@@ -2168,10 +2191,11 @@ rule I_FinishMutualAuth_RequestPK[color=43AA8B]:
       StartFinishKEMutualAuthPK(~sid, ~tid, ~oidI, ~oidR),
       KETranscriptI(<'Finish_Rsp', 'NULL'>+<'Finish','NULL'>+messageTranscript),
       RunningMutAuthPK(~sid, ~tid, pk(~ltkI), somepkR, handshake_secret, new_messageTranscript,'Init'),
-      IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digest),
+      IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digest),
+      Eq(oldsomepkR, 'NULL'), // either PUB_KEY_ID_CAP or CERT_CAP
       PKMode()
        ]->
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digest, version, VCATranscript,new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH',use_psk)  
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digest, version, VCATranscript,new_messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH',use_psk)  
     , Out(message_out)
      ]
 
@@ -2237,7 +2261,7 @@ rule R_FinishMutualAuth_ResponsePK[color=ffc100]:
         // Commit Transcript for Initiator does not have the resp mesage
         commit_transcript=messageTranscript + <'Finish', message_inp> + <'Finish_Rsp', 'NULL'>
     in
-    [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, somepkI, digest_init, version, VCATrancript,<'Finish_Rsp', 'NULL'>+ <'Finish','NULL'>+messageTranscript, 'NULL', handshake_secret, resp_finished_key, init_finished_key, bindSid, 'READY_MUTAUTH',use_psk) 
+    [ KeyExchangeResp(~sid, ~tidR, ~oidI, ~oidR, oldsomepkI, digest_init, version, VCATrancript,<'Finish_Rsp', 'NULL'>+ <'Finish','NULL'>+messageTranscript, 'NULL', handshake_secret, resp_finished_key, init_finished_key, bindSid, 'AFTER_KE',use_psk) 
     , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_inp)
     , Fr(~kuid) ]
@@ -2253,11 +2277,12 @@ rule R_FinishMutualAuth_ResponsePK[color=ffc100]:
       KeyUpdatePK(~tidR, ~sid, ~kuid),
       KeysPK(~tidR, ~sid, ~kuid, bindSid, resp_master_secret, init_master_secret, 'Resp'),
       FirstMasterSecretPK(~tidR, ~sid, bindSid, ~oidI, ~oidR, resp_master_secret),
+      Eq(oldsomepkI, 'NULL'), // either PUB_KEY_ID_CAP or CERT_CAP
       Eq(verify(init_signature,h(K2_Transcript_sign),somepkI),true),
       Eq(init_finished_key, in_finished_key),
       Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
       Eq(K1_Transcript_sign,K2_Transcript_sign),
-      EEq(use_psk, 'FALSE'), // check that in the right mode. SPDM's implementation solution
+      Eq(use_psk, 'FALSE'), // check that in the right mode. SPDM's implementation solution
       PKMode()
   ]->
     [ 
@@ -2287,7 +2312,7 @@ rule I_FinishMutualAuth_ProcessAndVerifyPK[color=43AA8B]:
       encrypt_key=hkdf('appdata',init_master_secret, version, 'key')
     
     in
-    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, somepkR, digestR, version, VCATranscript,<'Finish_Rsp', 'NULL'>+messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH',use_psk)  
+    [ KeyExchangeInit(~sid, ~tid, ~oidI, ~oidR, oldsomepkR, digestR, version, VCATranscript,<'Finish_Rsp', 'NULL'>+messageTranscript, ~privKey, ~initSessionId, init_handshake_secret, handshake_secret, init_finished_key, resp_finished_key, bindSid, 'PROCESS_FINISH_REQUEST_AUTH',use_psk)  
     , !SharedPK(~oidI,~oidR,pk(~ltkI),pk(~ltkR))
     , In(message_in)
     , Fr(~kuid)
@@ -2296,14 +2321,15 @@ rule I_FinishMutualAuth_ProcessAndVerifyPK[color=43AA8B]:
        CurrentThreadI(~tid, ~oidI, ~oidR),
        SessionId(~tid, ~sid, bindSid),
        InitFinishMutualAuthPK(~sid, ~tid, ~oidI, ~oidR),
-       SesssionMajorSecretInitPK(~sid, ~tid, ~oidI, ~oidR, somepkR, master_secret),
+       SesssionMajorSecretInitPK(~sid, ~tid, ~oidI, ~oidR, somepkR, handshake_secret),
        CommitMutAuthPK(~sid, ~tid, pk(~ltkI), somepkR, handshake_secret, TH2, 'Init'),
        KeyUpdatePK(~tid, ~sid, ~kuid),
        KeysPK(~tid, ~sid, ~kuid, bindSid, init_master_secret, resp_master_secret, 'Init'),
        FirstMasterSecretPK(~tid, ~sid, bindSid, ~oidI, ~oidR, init_master_secret),
        Eq(in_finished_key, resp_finished_key),
        Eq(K1_Transcript_HMAC,K2_Transcript_HMAC),
-       IStoredCert( ~tid, ~oidI, ~oidR, somepkR, digestR),
+       IStoredCert( ~tid, ~oidI, ~oidR, oldsomepkR, digestR),
+       Eq(oldsomepkR, 'NULL'), // either PUB_KEY_ID_CAP or CERT_CAP
        PKMode()
        ]->
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, init_master_secret, resp_master_secret, encrypt_key, decrypt_key, 'Init')
@@ -2431,10 +2457,10 @@ rule R_KeyUpdateVerify_ResponseInitKey[color=e9cbff]:
 **********************/
 rule I_KeyUpdateVerify_RequestAllKey[color=e9cbff]:
     let
-      new_own_master=hkdf('cert', own_master_secret, version, 'binstr')
-      new_partner_master=hkdf('cert', partner_master_secret, version, 'binstr')
-      new_enc_key= hkdf('cert', new_own_master, version, 'key')
-      new_dec_key= hkdf('cert', new_partner_master, version, 'key')
+      new_own_master=hkdf('appdata', own_master_secret, version, 'binstr')
+      new_partner_master=hkdf('appdata', partner_master_secret, version, 'binstr')
+      new_enc_key= hkdf('appdata', new_own_master, version, 'key')
+      new_dec_key= hkdf('appdata', new_partner_master, version, 'key')
       outcipher=senc(<'Key_Update', version, 'VerifyAllKey'>, new_enc_key)
     in
     [ !AppDataKey(~kuid, ~tid, ~sid, ~oidI, ~oidR, bindSid, version, own_master_secret, partner_master_secret, enc_key, dec_key, 'Init') //this will be depricated now
@@ -3048,12 +3074,77 @@ lemma init_stored_cert[reuse, use_induction, hide_lemma=cert_create_resp, hide_l
 
   )
 "
+//AUTOPROVED
+lemma init_digest_without_pk[reuse, use_induction, hide_lemma=cert_create_resp, hide_lemma=cert_create_init
+  ,hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert
+  ,hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
+  ,hide_lemma=InitOptionLoopBreaker
+  ,hide_lemma=NoArtificialLTKMeasure
+  ,hide_lemma=CertMeasOrdering
+  ,hide_lemma=CertOrigin
+  ,hide_lemma=IoptionsTranscriptType
+  ,hide_lemma=SendCertifcateOrigin
+  ,hide_lemma=KeyExchangeLoopBreaker
+  ,hide_lemma=MeasurementAuthSharedPK
+  ,hide_lemma=MeasurementAuthCert
+  ,hide_lemma=MeasurementAuth]:
+" ( All tidI oidI oidR digestR #i.
+    IStoredCert(tidI, oidI, oidR, 'NULL', digestR)@#i
+    ==> (digestR = 'NULL') | (Ex #k. RequestCertificate(tidI, oidI, oidR)@#k & #k = #i)
+  )
+"
+
+//AUTOPROVED
+lemma finished_key_secret_cert[reuse, hide_lemma=init_digest_without_pk,
+                            hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
+                            hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
+                            hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
+                            ,hide_lemma=InitOptionLoopBreaker
+                            ,hide_lemma=NoArtificialLTKMeasure
+                            ,hide_lemma=CertMeasOrdering
+                            ,hide_lemma=CertOrigin
+                            ,hide_lemma=IoptionsTranscriptType
+                            ,hide_lemma=SendCertifcateOrigin
+                            ,hide_lemma=KeyExchangeLoopBreaker
+                            ,hide_lemma=MeasurementAuthSharedPK
+                            ,hide_lemma=MeasurementAuthCert
+                            ,hide_lemma=MeasurementAuth]:
+" (All sid tid oidI oidR pkR dh someid ltk th lbl v #i #j #k.
+    DHOutputInit(sid, tid, oidI, oidR, pkR, dh)@i
+    & Honest(someid, ltk, pkR)@j
+    & KU(hkdf('cert', hkdf('cert', hmac(dh, 'salt_o'), th, lbl), v, 'finished'))@k
+    ==> F
+  )
+"
+
+//AUTOPROVED
+lemma finished_key_secret_pk[reuse, hide_lemma=init_digest_without_pk,
+                            hide_lemma=finished_key_secret_cert,
+                            hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
+                            hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
+                            hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
+                            ,hide_lemma=InitOptionLoopBreaker
+                            ,hide_lemma=NoArtificialLTKMeasure
+                            ,hide_lemma=CertMeasOrdering
+                            ,hide_lemma=CertOrigin
+                            ,hide_lemma=IoptionsTranscriptType
+                            ,hide_lemma=SendCertifcateOrigin
+                            ,hide_lemma=KeyExchangeLoopBreaker
+                            ,hide_lemma=MeasurementAuthSharedPK
+                            ,hide_lemma=MeasurementAuthCert
+                            ,hide_lemma=MeasurementAuth]:
+" (All sid tid oidI oidR hs th lbl v #i #k.
+    ReqAcceptKeyExchangeCertPK(sid, tid, oidI, oidR, hs)@i
+    & KU(hkdf('pre_pk', hkdf('pre_pk', hs, th, lbl), v, 'finished'))@k
+    ==> F
+  )
+"
 
 // AUTOPROVED  (reflection attack)
 /* If party A (pk1) commits to a partner B (somepk) with a secret and transcript
    then there is a B that is also talking to A (pk1) and agrees on secret and transcript 
    AND their roles are different: Init<->Resp*/
-lemma mutual_authentication[use_induction,
+lemma mutual_authentication[use_induction, heuristic={mutauth},
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert
                             ,hide_lemma=InitOptionLoopBreaker
@@ -3083,7 +3174,10 @@ lemma mutual_authentication[use_induction,
 // AUTOPROVED 
 /* If one party commits to a partner with a secret, 
    then there exists some other party also commiting to same secret */
-lemma mutual_authentication_weakPSK[use_induction,
+lemma mutual_authentication_weakPSK[use_induction, 
+                            hide_lemma=finished_key_secret_cert, 
+                            hide_lemma=finished_key_secret_pk, 
+                            hide_lemma=init_digest_without_pk,
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
                             hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
@@ -3104,7 +3198,10 @@ lemma mutual_authentication_weakPSK[use_induction,
   )
 "
 // Authenticate with different roles
-lemma mutual_authenticationPSK[use_induction,
+lemma mutual_authenticationPSK[use_induction, 
+                            hide_lemma=finished_key_secret_cert, 
+                            hide_lemma=finished_key_secret_pk, 
+                            hide_lemma=init_digest_without_pk,
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
                             hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
@@ -3133,6 +3230,9 @@ lemma mutual_authenticationPSK[use_induction,
 
 // AUTOPROVED
 lemma mutual_authentication_PK[use_induction, 
+                            hide_lemma=finished_key_secret_cert, 
+                            hide_lemma=finished_key_secret_pk, 
+                            hide_lemma=init_digest_without_pk,
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
                             hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert
@@ -3159,7 +3259,11 @@ lemma mutual_authentication_PK[use_induction,
 *
 *****************************************/
 
-lemma Attack_Responder_Requester_Mode_Switch[heuristic=S, hide_lemma=RespOptionLoopBreaker, 
+lemma Attack_Responder_Requester_Mode_Switch[heuristic=S, 
+                            hide_lemma=finished_key_secret_cert, 
+                            hide_lemma=finished_key_secret_pk, 
+                            hide_lemma=init_digest_without_pk, 
+                            hide_lemma=RespOptionLoopBreaker, 
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
                             hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert]: exists-trace
@@ -3189,9 +3293,13 @@ lemma Attack_Responder_Requester_Mode_Switch[heuristic=S, hide_lemma=RespOptionL
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. ReceiveDigest(tid1,oidI1,oidR1,c1)@#x & ReceiveDigest(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
  "
 
-// Atack trave where the Responder performs a key exchange without there being a Requester.
+// Atack trace where the Responder performs a key exchange without there being a Requester.
 // The network attacker starts a key exchange in Certificate mode, and ends it in PSK mode. 
-lemma Attack_Session_Mode_Switch[heuristic=S, hide_lemma=RespOptionLoopBreaker, 
+lemma Attack_Session_Mode_Switch[heuristic=S, 
+                            hide_lemma=finished_key_secret_cert, 
+                            hide_lemma=finished_key_secret_pk, 
+                            hide_lemma=init_digest_without_pk, 
+                            hide_lemma=RespOptionLoopBreaker, 
                             hide_lemma=cert_create_resp, hide_lemma=cert_create_init,
                             hide_lemma=rootCert_before_Rcert, hide_lemma=rootCert_before_Icert,
                             hide_lemma=resp_stored_cert, hide_lemma=init_stored_cert]: exists-trace
@@ -3526,66 +3634,253 @@ lemma can_reach_encap_ack_init[heuristic=S,hide_lemma=RespOptionLoopBreaker]: ex
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. ReceiveDigest(tid1,oidI1,oidR1,c1)@#x & ReceiveDigest(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
  "
 
-//RESP: Reachability of end Mutual Authentication
-lemma can_reach_end_mutualAuth_resp[heuristic=S, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
-  "Ex sid sid2 tid tid2 oid oidR s1 s2 #i #i2 #i3 #j #j2 #j3 #j4 #j5.
-  ReqStartProt(tid,oid,oidR)@#i
-  & StartKeyExchange(sid,tid, oid, oidR, s1)@#i2
-  & ReceiveKeyExchange(sid,tid, oid, oidR)@i3
+//RESP: Reachability of end Mutual Authentication (R_FinishMutualAuth_Response)
+lemma can_reach_end_mutualAuth_resp[heuristic=S,hide_lemma=RespOptionLoopBreaker]: exists-trace
+  "Ex sid sid2 tid tid2 oid oidR s1 s2 dg crt #r0 #q0 #j #i #d1 #d2 #d3 #c1 #c2 #c3 #i1 #i2 #j1 #j2 #i3 #e1 #e2 #e3 #e4 #f1 #f2.
+  StartThreadR(tid2,oid,oidR)@#r0
+  & StartThreadI(tid,oid,oidR)@#q0
   & RespStartProt(tid2,oid,oidR)@#j
-  & SendKEResponse(sid2,tid2,oid,oidR, s2)@#j2
-  & ReceivedEncapsulatedDigest(sid2,tid2,oid,oidR) @#j3
-  & ReceiveInitCertificate(sid2,tid2,oid,oidR) @#j4
-  & RespFinishMutualAuth1(sid2,tid2,oid,oidR) @#j5
-  & i<i2 & i2<i3 & j<j2 & j2<j3 & j3<j4 & j4<j5
-  & not(Ex someoid ltk pk1 #t. Attacker(someoid,ltk, pk1)@t)
-  & not(Ex #k. NotLoopOptions()@k) 
-  & not(Ex #k. PKMode()@#k)
-  & not(Ex #k. PSKMode()@#k)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RespStartProt(tid1,oidI1,oidR1)@#x & RespStartProt(tid2,oidI2,oidR2)@#y ==> #x=#y)
-  & (All tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReqStartProt(tid1,oid1,oidR1)@#x & ReqStartProt(tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 oid1 oid2 tid1 tid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 s1 s2 #x #y. SendKEResponse(sid1,tid1,oid1,oidR1,s1)@#x & SendKEResponse(sid2,tid2,oid2,oidR2,s2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. StartFinishKE(sid1,tid1,oid1,oidR1)@#x & StartFinishKE(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IStartKEX(sid1,tid1,oid1,oidR1)@#x & IStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveKeyExchange(sid1,tid1,oid1,oidR1)@#x & ReceiveKeyExchange(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceivedEncapsulatedDigest(sid1,tid1,oid1,oidR1)@#x & ReceivedEncapsulatedDigest(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveInitCertificate(sid1,tid1,oid1,oidR1)@#x & ReceiveInitCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. SendEncapsulatedCertificate(sid1,tid1,oid1,oidR1)@#x & SendEncapsulatedCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RequestCertificate(tid1,oidI1,oidR1)@#x & RequestCertificate(tid2,oidI2,oidR2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. SendCertificate(tid1,oidI1,oidR1,c1)@#x & SendCertificate(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RequestDigest(tid1,oidI1,oidR1)@#x & RequestDigest(tid2,oidI2,oidR2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. SendDigest(tid1,oidI1,oidR1,c1)@#x & SendDigest(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. ReceiveDigest(tid1,oidI1,oidR1,c1)@#x & ReceiveDigest(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. StartFinishKEMutualAuth(tid1,oidI1,oidR1,c1)@#x & StartFinishKEMutualAuth(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
-  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. RespFinishMutualAuth1(tid1,oidI1,oidR1,c1)@#x & RespFinishMutualAuth1(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
-"
-//  PROVED but not automatically 
- //INIT: Reachability of request finish MutualAuth
-lemma can_reach_end_mutualAuth_init[heuristic=S, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
-  "Ex sid tid oid oidR s1 #i #i2 #i3 #i6 #i7 #i8 #i9.
+  & ReqStartProt(tid,oid,oidR)@#i
+  & RequestDigest(tid,oid,oidR)@#d1
+  & SendDigest(tid2,oid,oidR,dg)@#d2
+  & ReceiveDigest(tid,oid,oidR,dg)@#d3
+  & RequestCertificate(tid,oid,oidR)@#c1
+  & SendCertificate(tid2,oid,oidR,crt)@#c2
+  & ReceiveCertificate(tid,oid,oidR,crt)@#c3
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchange(sid,tid,oid,oidR,s1)@#i2
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponse(sid2,tid2,oid,oidR,s2)@#j2
+  & ReceiveKeyExchange(sid,tid,oid,oidR)@#i3
+  & SendEncapsulatedDigest(sid,tid,oid,oidR)@#e1
+  & ReceivedEncapsulatedDigest(sid2,tid2,oid,oidR)@#e2
+  & SendEncapsulatedCertificate(sid,tid,oid,oidR)@#e3
+  & ReceiveInitCertificate(sid2,tid2,oid,oidR)@#e4
+  & StartFinishKEMutualAuth(sid,tid,oid,oidR)@#f1
+  & RespFinishMutualAuth1(sid2,tid2,oid,oidR)@#f2
+  & r0<j & q0<i & j<i & i<d1 & d1<d2 & d2<d3 & d3<c1 & c1<c2 & c2<c3 & c3<i1 & i1<i2 & i2<j1 & j1<j2 & j2<i3 & i3<e1 & e1<e2 & e2<e3 & e3<e4 & e4<f1 & f1<f2
+  & not(Ex someoid ltk pk1 #x. Attacker(someoid,ltk, pk1)@#x)
+  & not(Ex #x. NotLoopOptions()@#x)
+  & not(Ex #x. PKMode()@#x)
+  & not(Ex #x. PSKMode()@#x)
+  & not(Ex #x. NoNewCert()@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartFinishKE(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. ReceiveFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. IBeforeAuthOldCert(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RBeforeAuthOldCert(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 #x. OneSharePSK(a1,a2)@#x)
+  & not(Ex a1 a2 #x. OneSharePK(a1,a2)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. SendMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. ReceiveMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitPartnerKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespOwnKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. InitAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. RespAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitFinishMutualAuth(a1,a2,a3,a4)@#x)
+  & (All o1 k1 #x. GenDeviceCert(o1,k1)@#x ==> o1=oid | o1=oidR)
+  & (All a1 a2 a3 #x. StartThreadR(a1,a2,a3)@#x ==> #x=#r0)
+  & (All a1 a2 a3 #x. StartThreadI(a1,a2,a3)@#x ==> #x=#q0)
+  & (All a1 a2 a3 #x. RespStartProt(a1,a2,a3)@#x ==> #x=#j)
+  & (All a1 a2 a3 #x. ReqStartProt(a1,a2,a3)@#x ==> #x=#i)
+  & (All a1 a2 a3 #x. RequestDigest(a1,a2,a3)@#x ==> #x=#d1)
+  & (All a1 a2 a3 a4 #x. SendDigest(a1,a2,a3,a4)@#x ==> #x=#d2)
+  & (All a1 a2 a3 a4 #x. ReceiveDigest(a1,a2,a3,a4)@#x ==> #x=#d3)
+  & (All a1 a2 a3 #x. RequestCertificate(a1,a2,a3)@#x ==> #x=#c1)
+  & (All a1 a2 a3 a4 #x. SendCertificate(a1,a2,a3,a4)@#x ==> #x=#c2)
+  & (All a1 a2 a3 a4 #x. ReceiveCertificate(a1,a2,a3,a4)@#x ==> #x=#c3)
+  & (All a1 a2 a3 a4 #x. IStartKEX(a1,a2,a3,a4)@#x ==> #x=#i1)
+  & (All a1 a2 a3 a4 a5 #x. StartKeyExchange(a1,a2,a3,a4,a5)@#x ==> #x=#i2)
+  & (All a1 a2 a3 a4 #x. RStartKEX(a1,a2,a3,a4)@#x ==> #x=#j1)
+  & (All a1 a2 a3 a4 a5 #x. SendKEResponse(a1,a2,a3,a4,a5)@#x ==> #x=#j2)
+  & (All a1 a2 a3 a4 #x. ReceiveKeyExchange(a1,a2,a3,a4)@#x ==> #x=#i3)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e1)
+  & (All a1 a2 a3 a4 #x. ReceivedEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e2)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedCertificate(a1,a2,a3,a4)@#x ==> #x=#e3)
+  & (All a1 a2 a3 a4 #x. ReceiveInitCertificate(a1,a2,a3,a4)@#x ==> #x=#e4)
+  & (All a1 a2 a3 a4 #x. StartFinishKEMutualAuth(a1,a2,a3,a4)@#x ==> #x=#f1)
+  & (All a1 a2 a3 a4 #x. RespFinishMutualAuth1(a1,a2,a3,a4)@#x ==> #x=#f2)
+ "
+
+//INIT: Reachability of end Mutual Authentication (I_FinishMutualAuth_ProcessAndVerify)
+lemma can_reach_end_mutualAuth_init[heuristic=S,hide_lemma=RespOptionLoopBreaker]: exists-trace
+  "Ex sid sid2 tid tid2 oid oidR s1 s2 dg crt #r0 #q0 #j #i #d1 #d2 #d3 #c1 #c2 #c3 #i1 #i2 #j1 #j2 #i3 #e1 #e2 #e3 #e4 #f1 #f2 #f3.
+  StartThreadR(tid2,oid,oidR)@#r0
+  & StartThreadI(tid,oid,oidR)@#q0
+  & RespStartProt(tid2,oid,oidR)@#j
+  & ReqStartProt(tid,oid,oidR)@#i
+  & RequestDigest(tid,oid,oidR)@#d1
+  & SendDigest(tid2,oid,oidR,dg)@#d2
+  & ReceiveDigest(tid,oid,oidR,dg)@#d3
+  & RequestCertificate(tid,oid,oidR)@#c1
+  & SendCertificate(tid2,oid,oidR,crt)@#c2
+  & ReceiveCertificate(tid,oid,oidR,crt)@#c3
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchange(sid,tid,oid,oidR,s1)@#i2
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponse(sid2,tid2,oid,oidR,s2)@#j2
+  & ReceiveKeyExchange(sid,tid,oid,oidR)@#i3
+  & SendEncapsulatedDigest(sid,tid,oid,oidR)@#e1
+  & ReceivedEncapsulatedDigest(sid2,tid2,oid,oidR)@#e2
+  & SendEncapsulatedCertificate(sid,tid,oid,oidR)@#e3
+  & ReceiveInitCertificate(sid2,tid2,oid,oidR)@#e4
+  & StartFinishKEMutualAuth(sid,tid,oid,oidR)@#f1
+  & RespFinishMutualAuth1(sid2,tid2,oid,oidR)@#f2
+  & InitFinishMutualAuth(sid,tid,oid,oidR)@#f3
+  & r0<j & q0<i & j<i & i<d1 & d1<d2 & d2<d3 & d3<c1 & c1<c2 & c2<c3 & c3<i1 & i1<i2 & i2<j1 & j1<j2 & j2<i3 & i3<e1 & e1<e2 & e2<e3 & e3<e4 & e4<f1 & f1<f2 & f2<f3
+  & not(Ex someoid ltk pk1 #x. Attacker(someoid,ltk, pk1)@#x)
+  & not(Ex #x. NotLoopOptions()@#x)
+  & not(Ex #x. PKMode()@#x)
+  & not(Ex #x. PSKMode()@#x)
+  & not(Ex #x. NoNewCert()@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartFinishKE(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. ReceiveFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. IBeforeAuthOldCert(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RBeforeAuthOldCert(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 #x. OneSharePSK(a1,a2)@#x)
+  & not(Ex a1 a2 #x. OneSharePK(a1,a2)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. SendMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. ReceiveMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitPartnerKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespOwnKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. InitAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. RespAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitEndSession(a1,a2,a3,a4)@#x)
+  & (All o1 k1 #x. GenDeviceCert(o1,k1)@#x ==> o1=oid | o1=oidR)
+  & (All a1 a2 a3 #x. StartThreadR(a1,a2,a3)@#x ==> #x=#r0)
+  & (All a1 a2 a3 #x. StartThreadI(a1,a2,a3)@#x ==> #x=#q0)
+  & (All a1 a2 a3 #x. RespStartProt(a1,a2,a3)@#x ==> #x=#j)
+  & (All a1 a2 a3 #x. ReqStartProt(a1,a2,a3)@#x ==> #x=#i)
+  & (All a1 a2 a3 #x. RequestDigest(a1,a2,a3)@#x ==> #x=#d1)
+  & (All a1 a2 a3 a4 #x. SendDigest(a1,a2,a3,a4)@#x ==> #x=#d2)
+  & (All a1 a2 a3 a4 #x. ReceiveDigest(a1,a2,a3,a4)@#x ==> #x=#d3)
+  & (All a1 a2 a3 #x. RequestCertificate(a1,a2,a3)@#x ==> #x=#c1)
+  & (All a1 a2 a3 a4 #x. SendCertificate(a1,a2,a3,a4)@#x ==> #x=#c2)
+  & (All a1 a2 a3 a4 #x. ReceiveCertificate(a1,a2,a3,a4)@#x ==> #x=#c3)
+  & (All a1 a2 a3 a4 #x. IStartKEX(a1,a2,a3,a4)@#x ==> #x=#i1)
+  & (All a1 a2 a3 a4 a5 #x. StartKeyExchange(a1,a2,a3,a4,a5)@#x ==> #x=#i2)
+  & (All a1 a2 a3 a4 #x. RStartKEX(a1,a2,a3,a4)@#x ==> #x=#j1)
+  & (All a1 a2 a3 a4 a5 #x. SendKEResponse(a1,a2,a3,a4,a5)@#x ==> #x=#j2)
+  & (All a1 a2 a3 a4 #x. ReceiveKeyExchange(a1,a2,a3,a4)@#x ==> #x=#i3)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e1)
+  & (All a1 a2 a3 a4 #x. ReceivedEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e2)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedCertificate(a1,a2,a3,a4)@#x ==> #x=#e3)
+  & (All a1 a2 a3 a4 #x. ReceiveInitCertificate(a1,a2,a3,a4)@#x ==> #x=#e4)
+  & (All a1 a2 a3 a4 #x. StartFinishKEMutualAuth(a1,a2,a3,a4)@#x ==> #x=#f1)
+  & (All a1 a2 a3 a4 #x. RespFinishMutualAuth1(a1,a2,a3,a4)@#x ==> #x=#f2)
+  & (All a1 a2 a3 a4 #x. InitFinishMutualAuth(a1,a2,a3,a4)@#x ==> #x=#f3)
+ "
+
+//RESP: Reachability of end Mutual Authentication with OLD CERT (R_AuthWithOldCert_BeforeFinish)
+lemma can_reach_end_mutualAuth_resp_oldcert[heuristic=S,hide_lemma=RespOptionLoopBreaker]: exists-trace
+  "Ex sid sid2 sid3 tid tid2 oid oidR s1 s2 s3 dg crt va vb pkI pkR #dv1 #dv2 #g1 #g2 #r0 #q0 #j #i #d1 #d2 #d3 #c1 #c2 #c3 #i1 #i2 #j1 #j2 #i3 #e1 #e2 #e3 #e4 #j5 #j6 #j7.
+  IsValidVersion(va)@#dv1
+  & IsValidVersion(vb)@#dv2
+  & GenDeviceCert(oid,pkI)@#g1
+  & GenDeviceCert(oidR,pkR)@#g2
+  & StartThreadR(tid2,oid,oidR)@#r0
+  & StartThreadI(tid,oid,oidR)@#q0
+  & RespStartProt(tid2,oid,oidR)@#j
+  & ReqStartProt(tid,oid,oidR)@#i
+  & RequestDigest(tid,oid,oidR)@#d1
+  & SendDigest(tid2,oid,oidR,dg)@#d2
+  & ReceiveDigest(tid,oid,oidR,dg)@#d3
+  & RequestCertificate(tid,oid,oidR)@#c1
+  & SendCertificate(tid2,oid,oidR,crt)@#c2
+  & ReceiveCertificate(tid,oid,oidR,crt)@#c3
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchange(sid,tid,oid,oidR,s1)@#i2
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponse(sid2,tid2,oid,oidR,s2)@#j2
+  & ReceiveKeyExchange(sid,tid,oid,oidR)@#i3
+  & SendEncapsulatedDigest(sid,tid,oid,oidR)@#e1
+  & ReceivedEncapsulatedDigest(sid2,tid2,oid,oidR)@#e2
+  & SendEncapsulatedCertificate(sid,tid,oid,oidR)@#e3
+  & ReceiveInitCertificate(sid2,tid2,oid,oidR)@#e4
+  & RStartKEX(sid3,tid2,oid,oidR)@#j5
+  & SendKEResponse(sid3,tid2,oid,oidR,s3)@#j6
+  & RBeforeAuthOldCert(sid3,tid2,oid,oidR)@#j7
+  & dv1<dv2 & r0<j & q0<i & j<i & i<d1 & d1<d2 & d2<d3 & d3<c1 & c1<c2 & c2<c3 & c3<i1 & i1<i2 & i2<j1 & j1<j2 & j2<i3 & i3<e1 & e1<e2 & e2<e3 & e3<e4 & e4<j5 & j5<j6 & j6<j7
+  & not(Ex someoid ltk pk1 #x. Attacker(someoid,ltk, pk1)@#x)
+  & not(Ex #x. NotLoopOptions()@#x)
+  & not(Ex #x. PKMode()@#x)
+  & not(Ex #x. PSKMode()@#x)
+  & not(Ex #x. NoNewCert()@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartFinishKE(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. ReceiveFinish(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartFinishKEMutualAuth(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespFinishMutualAuth1(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitFinishMutualAuth(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. IBeforeAuthOldCert(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 #x. OneSharePSK(a1,a2)@#x)
+  & not(Ex a1 a2 #x. OneSharePK(a1,a2)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. SendMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 a5 a6 #x. ReceiveMessage(a1,a2,a3,a4,a5,a6)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitPartnerKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespOwnKeyUpdate(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. InitAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 a5 #x. RespAllKeyUpdate(a1,a2,a3,a4,a5)@#x)
+  & not(Ex a1 a2 a3 a4 #x. StartEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. RespEndSession(a1,a2,a3,a4)@#x)
+  & not(Ex a1 a2 a3 a4 #x. InitEndSession(a1,a2,a3,a4)@#x)
+  & (All a1 #x. IsValidVersion(a1)@#x ==> #x=#dv1 | #x=#dv2)
+  & (All a1 a2 #x. GenDeviceCert(a1,a2)@#x ==> #x=#g1 | #x=#g2)
+  & (All a1 a2 a3 #x. StartThreadR(a1,a2,a3)@#x ==> #x=#r0)
+  & (All a1 a2 a3 #x. StartThreadI(a1,a2,a3)@#x ==> #x=#q0)
+  & (All a1 a2 a3 #x. RespStartProt(a1,a2,a3)@#x ==> #x=#j)
+  & (All a1 a2 a3 #x. ReqStartProt(a1,a2,a3)@#x ==> #x=#i)
+  & (All a1 a2 a3 #x. RequestDigest(a1,a2,a3)@#x ==> #x=#d1)
+  & (All a1 a2 a3 a4 #x. SendDigest(a1,a2,a3,a4)@#x ==> #x=#d2)
+  & (All a1 a2 a3 a4 #x. ReceiveDigest(a1,a2,a3,a4)@#x ==> #x=#d3)
+  & (All a1 a2 a3 #x. RequestCertificate(a1,a2,a3)@#x ==> #x=#c1)
+  & (All a1 a2 a3 a4 #x. SendCertificate(a1,a2,a3,a4)@#x ==> #x=#c2)
+  & (All a1 a2 a3 a4 #x. ReceiveCertificate(a1,a2,a3,a4)@#x ==> #x=#c3)
+  & (All a1 a2 a3 a4 #x. IStartKEX(a1,a2,a3,a4)@#x ==> #x=#i1)
+  & (All a1 a2 a3 a4 a5 #x. StartKeyExchange(a1,a2,a3,a4,a5)@#x ==> #x=#i2)
+  & (All a1 a2 a3 a4 #x. RStartKEX(a1,a2,a3,a4)@#x ==> #x=#j1 | #x=#j5)
+  & (All a1 a2 a3 a4 a5 #x. SendKEResponse(a1,a2,a3,a4,a5)@#x ==> #x=#j2 | #x=#j6)
+  & (All a1 a2 a3 a4 #x. ReceiveKeyExchange(a1,a2,a3,a4)@#x ==> #x=#i3)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e1)
+  & (All a1 a2 a3 a4 #x. ReceivedEncapsulatedDigest(a1,a2,a3,a4)@#x ==> #x=#e2)
+  & (All a1 a2 a3 a4 #x. SendEncapsulatedCertificate(a1,a2,a3,a4)@#x ==> #x=#e3)
+  & (All a1 a2 a3 a4 #x. ReceiveInitCertificate(a1,a2,a3,a4)@#x ==> #x=#e4)
+  & (All a1 a2 a3 a4 #x. RBeforeAuthOldCert(a1,a2,a3,a4)@#x ==> #x=#j7)
+ "
+
+//INIT: Reachability of end Mutual Authentication with OLD CERT
+// After the key exchange the Requester skips the encapsulated certificate delivery.
+lemma can_reach_end_mutualAuth_init_oldcert[heuristic=S, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
+  "Ex sid tid oid oidR s1 #i #i2 #i3 #i6.
   ReqStartProt(tid,oid,oidR)@#i
   & StartKeyExchange(sid,tid, oid, oidR, s1)@#i2
   & ReceiveKeyExchange(sid,tid, oid, oidR)@i3
-  & SendEncapsulatedDigest(sid,tid, oid, oidR)@i6
-  & SendEncapsulatedCertificate(sid,tid, oid, oidR)@i7
-  & StartFinishKEMutualAuth(sid,tid, oid, oidR)@i8
-  & InitFinishMutualAuth(sid,tid, oid, oidR)@i9
-  & i<i2 & i2<i3 & i3<i6 & i6<i7 & i7<i8 & i8<i9
+  & IBeforeAuthOldCert(sid,tid, oid, oidR)@i6
+  & i<i2 & i2<i3 & i3<i6
   & not(Ex someoid ltk pk1 #t. Attacker(someoid,ltk, pk1)@t)
   & not(Ex #k. NotLoopOptions()@k) 
   & not(Ex #k. PKMode()@#k)
   & not(Ex #k. PSKMode()@#k)
-  & not(Ex sid1 tid1 o1 or1 bsid c #x. SendMessage(sid1,tid1,o1,or1, bsid, c)@x)
-  & not(Ex sid1 tid1 o1 or1 bsid c #x. ReceiveMessage(sid1,tid1,o1,or1, bsid, c)@x)
+  & not(Ex sid1 tid1 oid1 oidR1 #t. SendEncapsulatedDigest(sid1,tid1,oid1,oidR1)@t)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RespStartProt(tid1,oidI1,oidR1)@#x & RespStartProt(tid2,oidI2,oidR2)@#y ==> #x=#y)
   & (All tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReqStartProt(tid1,oid1,oidR1)@#x & ReqStartProt(tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 oid1 oid2 tid1 tid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
   & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 s1 s2 #x #y. SendKEResponse(sid1,tid1,oid1,oidR1,s1)@#x & SendKEResponse(sid2,tid2,oid2,oidR2,s2)@#y ==> #x=#y)
   & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IStartKEX(sid1,tid1,oid1,oidR1)@#x & IStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
   & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveKeyExchange(sid1,tid1,oid1,oidR1)@#x & ReceiveKeyExchange(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. SendEncapsulatedDigest(sid1,tid1,oid1,oidR1)@#x & SendEncapsulatedDigest(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. SendEncapsulatedCertificate(sid1,tid1,oid1,oidR1)@#x & SendEncapsulatedCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IBeforeAuthOldCert(sid1,tid1,oid1,oidR1)@#x & IBeforeAuthOldCert(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RequestCertificate(tid1,oidI1,oidR1)@#x & RequestCertificate(tid2,oidI2,oidR2)@#y ==> #x=#y)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. SendCertificate(tid1,oidI1,oidR1,c1)@#x & SendCertificate(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RequestDigest(tid1,oidI1,oidR1)@#x & RequestDigest(tid2,oidI2,oidR2)@#y ==> #x=#y)
@@ -3593,31 +3888,163 @@ lemma can_reach_end_mutualAuth_init[heuristic=S, hide_lemma=ICertOrigin, hide_le
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 c1 c2 #x #y. ReceiveDigest(tid1,oidI1,oidR1,c1)@#x & ReceiveDigest(tid2,oidI2,oidR2,c2)@#y ==> #x=#y)
  "
 
- //RESP: Reachability of end Mutual Authentication with OLD CERT
- /* 
-lemma can_reach_end_mutualAuth_resp_oldcert[heuristic=s, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
-  "Ex sid tid oid oidR #i.
-    RBeforeAuthOldCert(sid,tid,oid,oidR) @ i
-  & not(Ex someoid ltk #t. Attacker(someoid,ltk)@t) 
+// Reachability of a complete PK-mode (pre-shared public key) handshake with mutual authentication.
+lemma can_reach_end_mutualAuth_PK[heuristic=S,
+   hide_lemma=SendCertifcateOrigin,
+   hide_lemma=IoptionsTranscriptType,
+   hide_lemma=InitOptionLoopBreaker,
+   hide_lemma=KeyExchangeLoopBreaker,
+   hide_lemma=CertMeasOrdering,
+   hide_lemma=CertOrigin,
+   hide_lemma=NoArtificialLTKMeasure,
+   hide_lemma=MeasurementAuthSharedPK,
+   hide_lemma=MeasurementAuthCert,
+   hide_lemma=MeasurementAuth,
+   hide_lemma=cert_create_resp,
+   hide_lemma=rootCert_before_Rcert,
+   hide_lemma=resp_stored_cert,
+   hide_lemma=cert_create_init,
+   hide_lemma=rootCert_before_Icert,
+   hide_lemma=init_stored_cert,
+   hide_lemma=init_digest_without_pk,
+   hide_lemma=finished_key_secret_cert,
+   hide_lemma=finished_key_secret_pk]: exists-trace
+  "Ex sid sid2 tid tid2 oid oidR s1 s2 pkR secret #i #i1 #i2 #i3 #i4 #i5 #j #j1 #j2 #j3.
+  ReqStartProt(tid,oid,oidR)@#i
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchangePK(sid,tid,oid,oidR,s1)@#i2
+  & ReceiveKeyExchangePK(sid,tid,oid,oidR)@#i3
+  & StartFinishKEMutualAuthPK(sid,tid,oid,oidR)@#i4
+  & InitFinishMutualAuthPK(sid,tid,oid,oidR)@#i5
+  & SesssionMajorSecretInitPK(sid,tid,oid,oidR,pkR,secret)@#i5
+  & RespStartProt(tid2,oid,oidR)@#j
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponsePK(sid2,tid2,oid,oidR,s2)@#j2
+  & RespFinishMutualAuth1PK(sid2,tid2,oid,oidR)@#j3
+  & i<i1 & i1<i2 & i2<i3 & i3<i4 & i4<i5 & j<j1 & j1<j2 & j2<j3
+  & not(Ex someoid ltk pk1 #t. Attacker(someoid,ltk, pk1)@t)
+  & not(Ex #k. NotLoopOptions()@k)
+  & not(Ex #k. PSKMode()@#k)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestDigest(tid1,oidI1,oidR1)@#x)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestCertificate(tid1,oidI1,oidR1)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. StartKeyExchange(sid1,tid1,oidI1,oidR1,c)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. SendKEResponse(sid1,tid1,oidI1,oidR1,c)@#x)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RespStartProt(tid1,oidI1,oidR1)@#x & RespStartProt(tid2,oidI2,oidR2)@#y ==> #x=#y)
   & (All tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReqStartProt(tid1,oid1,oidR1)@#x & ReqStartProt(tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceivedEncapsulatedDigest(sid1,tid1,oid1,oidR1)@#x & ReceivedEncapsulatedDigest(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveInitCertificate(sid1,tid1,oid1,oidR1)@#x & ReceiveInitCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  //& (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. SendEncapsulatedCertificate(sid1,tid1,oid1,oidR1)@#x & SendEncapsulatedCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  //& (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. RBeforeAuthOldCert(sid1,tid1,oid1,oidR1)@#x & RBeforeAuthOldCert(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-" 
+  & (All sid1 sid2 oid1 oid2 tid1 tid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IStartKEX(sid1,tid1,oid1,oidR1)@#x & IStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. StartKeyExchangePK(sid1,tid1,oid1,oidR1,c1)@#x & StartKeyExchangePK(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. SendKEResponsePK(sid1,tid1,oid1,oidR1,c1)@#x & SendKEResponsePK(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveKeyExchangePK(sid1,tid1,oid1,oidR1)@#x & ReceiveKeyExchangePK(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. StartFinishKEMutualAuthPK(sid1,tid1,oid1,oidR1)@#x & StartFinishKEMutualAuthPK(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. RespFinishMutualAuth1PK(sid1,tid1,oid1,oidR1)@#x & RespFinishMutualAuth1PK(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. InitFinishMutualAuthPK(sid1,tid1,oid1,oidR1)@#x & InitFinishMutualAuthPK(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+ "
 
-lemma can_reach_end_mutualAuth_init_oldcert[heuristic=s, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
-  "Ex sid tid oid oidR #i.
-    IBeforeAuthOldCert(sid,tid,oid,oidR) @ i
-  & not(Ex someoid ltk #t. Attacker(someoid,ltk)@t) 
+// Reachability of a complete PSK-mode handshake in which the Responder does NOT provide a nonce:
+// I_PSK_Request -> R_PSK_Response_WithoutNonce -> I_PSK_ProcessAndVerify (session keys without PSK_FINISH).
+lemma can_reach_end_PSK_withoutNonce[heuristic=S,
+   hide_lemma=SendCertifcateOrigin,
+   hide_lemma=IoptionsTranscriptType,
+   hide_lemma=InitOptionLoopBreaker,
+   hide_lemma=KeyExchangeLoopBreaker,
+   hide_lemma=CertMeasOrdering,
+   hide_lemma=CertOrigin,
+   hide_lemma=NoArtificialLTKMeasure,
+   hide_lemma=MeasurementAuthSharedPK,
+   hide_lemma=MeasurementAuthCert,
+   hide_lemma=MeasurementAuth,
+   hide_lemma=cert_create_resp,
+   hide_lemma=rootCert_before_Rcert,
+   hide_lemma=resp_stored_cert,
+   hide_lemma=cert_create_init,
+   hide_lemma=rootCert_before_Icert,
+   hide_lemma=init_stored_cert,
+   hide_lemma=init_digest_without_pk,
+   hide_lemma=finished_key_secret_cert,
+   hide_lemma=finished_key_secret_pk]: exists-trace
+  "Ex sid sid2 tid tid2 oid oidR s1 s2 #i #i1 #i2 #i3 #j #j1 #j2.
+  ReqStartProt(tid,oid,oidR)@#i
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchange(sid,tid,oid,oidR,s1)@#i2
+  & ReceiveKeyExchange2(sid,tid,oid,oidR)@#i3
+  & RespStartProt(tid2,oid,oidR)@#j
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponse2(sid2,tid2,oid,oidR,s2)@#j2
+  & i<i1 & i1<i2 & i2<i3 & j<j1 & j1<j2 & i2<j2 & j2<i3
+  & not(Ex someoid ltk pk1 #t. Attacker(someoid,ltk, pk1)@t)
+  & not(Ex #k. NotLoopOptions()@k)
+  & not(Ex #k. PKMode()@#k)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestDigest(tid1,oidI1,oidR1)@#x)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestCertificate(tid1,oidI1,oidR1)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 #x. ReqKeyExchangeCert(sid1,tid1,oidI1,oidR1)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. RespKeyExchangeCert(sid1,tid1,oidI1,oidR1,c)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. SendKEResponse(sid1,tid1,oidI1,oidR1,c)@#x)
   & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RespStartProt(tid1,oidI1,oidR1)@#x & RespStartProt(tid2,oidI2,oidR2)@#y ==> #x=#y)
   & (All tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReqStartProt(tid1,oid1,oidR1)@#x & ReqStartProt(tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceivedEncapsulatedDigest(sid1,tid1,oid1,oidR1)@#x & ReceivedEncapsulatedDigest(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveInitCertificate(sid1,tid1,oid1,oidR1)@#x & ReceiveInitCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. SendEncapsulatedCertificate(sid1,tid1,oid1,oidR1)@#x & SendEncapsulatedCertificate(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-  //& (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. RBeforeAuthOldCert(sid1,tid1,oid1,oidR1)@#x & RBeforeAuthOldCert(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
-" */
+  & (All sid1 sid2 oid1 oid2 tid1 tid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IStartKEX(sid1,tid1,oid1,oidR1)@#x & IStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. StartKeyExchange(sid1,tid1,oid1,oidR1,c1)@#x & StartKeyExchange(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. SendKEResponse2(sid1,tid1,oid1,oidR1,c1)@#x & SendKEResponse2(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveKeyExchange2(sid1,tid1,oid1,oidR1)@#x & ReceiveKeyExchange2(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+ "
+
+// Reachability of a complete PSK-mode handshake in which the Responder provides a nonce:
+// I_PSK_Request -> R_PSK_Response_withNonce -> I_PSK_ProcessAndVerify_withNonce -> I_PSK_Finish
+// -> R_FinishPSK_Response -> I_FinishMutualAuth_ProcessAndVerifyPSK. Both sides agree on the handshake secret.
+lemma can_reach_end_PSK_withNonce[heuristic=S,
+   hide_lemma=SendCertifcateOrigin,
+   hide_lemma=IoptionsTranscriptType,
+   hide_lemma=InitOptionLoopBreaker,
+   hide_lemma=KeyExchangeLoopBreaker,
+   hide_lemma=CertMeasOrdering,
+   hide_lemma=CertOrigin,
+   hide_lemma=NoArtificialLTKMeasure,
+   hide_lemma=MeasurementAuthSharedPK,
+   hide_lemma=MeasurementAuthCert,
+   hide_lemma=MeasurementAuth,
+   hide_lemma=cert_create_resp,
+   hide_lemma=rootCert_before_Rcert,
+   hide_lemma=resp_stored_cert,
+   hide_lemma=cert_create_init,
+   hide_lemma=rootCert_before_Icert,
+   hide_lemma=init_stored_cert,
+   hide_lemma=init_digest_without_pk,
+   hide_lemma=finished_key_secret_cert,
+   hide_lemma=finished_key_secret_pk]: exists-trace
+  "Ex sid sid2 tid tid2 oid oidR s1 s2 secret #i #i1 #i2 #i3 #i4 #i5 #j #j1 #j2 #j3.
+  ReqStartProt(tid,oid,oidR)@#i
+  & IStartKEX(sid,tid,oid,oidR)@#i1
+  & StartKeyExchange(sid,tid,oid,oidR,s1)@#i2
+  & ReceiveKeyExchange(sid,tid,oid,oidR)@#i3
+  & ReqRequestPSKFinish(sid,tid,oid,oidR,secret)@#i4
+  & InitFinishMutualAuth(sid,tid,oid,oidR)@#i5
+  & SesssionMajorSecretInitPSK(sid,tid,oid,oidR,secret)@#i5
+  & RespStartProt(tid2,oid,oidR)@#j
+  & RStartKEX(sid2,tid2,oid,oidR)@#j1
+  & SendKEResponse(sid2,tid2,oid,oidR,s2)@#j2
+  & RespAcceptPSKFinish(sid2,tid2,oid,oidR,secret)@#j3
+  & i<i1 & i1<i2 & i2<i3 & i3<i4 & i4<i5 & j<j1 & j1<j2 & j2<j3
+  & i2<j2 & j2<i3 & i4<j3 & j3<i5
+  & not(Ex someoid ltk pk1 #t. Attacker(someoid,ltk, pk1)@t)
+  & not(Ex #k. NotLoopOptions()@k)
+  & not(Ex #k. PKMode()@#k)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestDigest(tid1,oidI1,oidR1)@#x)
+  & not(Ex tid1 oidI1 oidR1 #x. RequestCertificate(tid1,oidI1,oidR1)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 #x. ReqKeyExchangeCert(sid1,tid1,oidI1,oidR1)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. RespKeyExchangeCert(sid1,tid1,oidI1,oidR1,c)@#x)
+  & not(Ex sid1 tid1 oidI1 oidR1 c #x. SendKEResponse2(sid1,tid1,oidI1,oidR1,c)@#x)
+  & (All tid1 tid2 oidI1 oidI2 oidR1 oidR2 #x #y. RespStartProt(tid1,oidI1,oidR1)@#x & RespStartProt(tid2,oidI2,oidR2)@#y ==> #x=#y)
+  & (All tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReqStartProt(tid1,oid1,oidR1)@#x & ReqStartProt(tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 oid1 oid2 tid1 tid2 oidR1 oidR2 #x #y. RStartKEX(sid1,tid1,oid1,oidR1)@#x & RStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. IStartKEX(sid1,tid1,oid1,oidR1)@#x & IStartKEX(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. StartKeyExchange(sid1,tid1,oid1,oidR1,c1)@#x & StartKeyExchange(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. SendKEResponse(sid1,tid1,oid1,oidR1,c1)@#x & SendKEResponse(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. ReceiveKeyExchange(sid1,tid1,oid1,oidR1)@#x & ReceiveKeyExchange(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. ReqRequestPSKFinish(sid1,tid1,oid1,oidR1,c1)@#x & ReqRequestPSKFinish(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 c1 c2 #x #y. RespAcceptPSKFinish(sid1,tid1,oid1,oidR1,c1)@#x & RespAcceptPSKFinish(sid2,tid2,oid2,oidR2,c2)@#y ==> #x=#y)
+  & (All sid1 sid2 tid1 tid2 oid1 oid2 oidR1 oidR2 #x #y. InitFinishMutualAuth(sid1,tid1,oid1,oidR1)@#x & InitFinishMutualAuth(sid2,tid2,oid2,oidR2)@#y ==> #x=#y)
+ "
 /*
 //SEND MESSAGE
 lemma can_send_receive_message[heuristic=S, hide_lemma=ICertOrigin, hide_lemma=RCertOrigin]: exists-trace
